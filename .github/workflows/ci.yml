@@ -1,0 +1,48 @@
+# PR ごとの検査。deploy.yml からも呼ぶ（main に入ったら、同じ検査を通してからデプロイする）。GCP には触れない
+name: ci
+
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  site:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # 音声（約 200MB）は使わないので取ってこない
+          sparse-checkout: |
+            /*
+            !/generated_data/
+          sparse-checkout-cone-mode: false
+      - name: エピソードの JSON が読めるか
+        run: for f in data/*.json; do python3 -m json.tool "$f" > /dev/null || { echo "::error file=$f::JSON が壊れている"; exit 1; }; done
+      - run: docker build -t app:ci .
+      - name: 開いてみる
+        run: |
+          docker run -d --name app -p 8080:8080 app:ci
+          curl --retry 10 --retry-delay 1 --retry-all-errors -fsS -o /dev/null http://localhost:8080/
+          curl -fsS -o /dev/null 'http://localhost:8080/episode.html?id=01'
+          curl -fsS http://localhost:8080/data/01.json | python3 -m json.tool > /dev/null
+
+  infra:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: infra
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.9.8
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
